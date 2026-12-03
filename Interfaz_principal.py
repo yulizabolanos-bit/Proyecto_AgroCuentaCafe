@@ -4,6 +4,7 @@ from gasto import Gasto
 from ingreso import Ingreso
 from trabajador import Trabajador
 from Ventana_Reportes import VentanaReportes
+from gestor_mqtt import GestorMQTT
 
 
 class InterfazPrincipal:
@@ -25,6 +26,15 @@ class InterfazPrincipal:
         self.crear_elementos_pantalla()
         self.cargar_datos_desde_excel()
 
+        # Iniciar conexión MQTT con Wokwi
+        self.mqtt = GestorMQTT(self.lbl_mqtt, self.ventana_base)
+        self.mqtt.conectar()
+        self.ventana_base.protocol("WM_DELETE_WINDOW", self.cerrar_aplicacion)
+
+    def cerrar_aplicacion(self):
+        self.mqtt.desconectar()
+        self.ventana_base.destroy()
+
     def formatear_numero(self, valor):
         numero = float(valor)
         return int(numero) if numero.is_integer() else numero
@@ -37,7 +47,7 @@ class InterfazPrincipal:
         menu_archivo.add_command(label="Guardar archivo Excel nuevo en mi computador...", command=self.guardar_excel_como)
         menu_archivo.add_command(label="Abrir mi archivo Excel existente...", command=self.abrir_archivo_excel)
         menu_archivo.add_separator()
-        menu_archivo.add_command(label="Salir", command=self.ventana_base.quit)
+        menu_archivo.add_command(label="Salir", command=self.cerrar_aplicacion)
 
         menu_registrar = tk.Menu(barra_menu, tearoff=0)
         menu_registrar.add_command(label="Gastos y Mano de Obra", command=lambda: self.cuaderno_pestanas.select(0))
@@ -85,7 +95,19 @@ class InterfazPrincipal:
             except Exception as error:
                 messagebox.showerror("Error al guardar", str(error))
 
+    def verificar_balance_en_wokwi(self):
+        """Calcula si hay ganancia o pérdida y envía la alerta a Wokwi"""
+        total_ingresos = sum(ing.calcular_total() for ing in self.mi_cosecha.lista_ingreso)
+        total_gastos = sum(g.calcular_total() for g in self.mi_cosecha.lista_gasto)
+        balance = total_ingresos - total_gastos
+
+        if balance >= 0:
+            self.mqtt.enviar_orden("GANANCIA")
+        else:
+            self.mqtt.enviar_orden("PERDIDA")
+
     def abrir_ventana_reportes(self):
+        self.verificar_balance_en_wokwi()
         VentanaReportes(self.ventana_base, self.mi_cosecha, self.registro_trabajadores, self.gestor_excel)
 
     def crear_elementos_pantalla(self):
@@ -120,14 +142,23 @@ class InterfazPrincipal:
         )
         self.lbl_ruta_excel.pack(side="left")
 
+        self.lbl_mqtt = tk.Label(
+            barra_estado,
+            text="MQTT: Conectando...",
+            font=("Arial", 9, "bold"),
+            bg="#e8f5e9",
+            fg="#0d47a1"
+        )
+        self.lbl_mqtt.pack(side="right")
+
         self.cuaderno_pestanas = ttk.Notebook(self.ventana_base)
         self.cuaderno_pestanas.pack(fill="both", expand=True, padx=12, pady=10)
 
         self.pestana_gastos = tk.Frame(self.cuaderno_pestanas, padx=10, pady=10)
         self.pestana_ingresos = tk.Frame(self.cuaderno_pestanas, padx=10, pady=10)
 
-        self.cuaderno_pestanas.add(self.pestana_gastos, text="  1. Registro de Gastos y Mano de Obra  ")
-        self.cuaderno_pestanas.add(self.pestana_ingresos, text="  2. Registro de Ingresos (Ventas de Café)  ")
+        self.cuaderno_pestanas.add(self.pestana_gastos, text="  1. Registro de Gastos y Mano de Obra   ")
+        self.cuaderno_pestanas.add(self.pestana_ingresos, text="  2. Registro de Ingresos (Ventas de Café)   ")
 
         self.construir_pestana_gastos()
         self.construir_pestana_ingresos()
@@ -196,10 +227,11 @@ class InterfazPrincipal:
         marco_botones = tk.Frame(self.pestana_gastos)
         marco_botones.pack(pady=6)
 
-        tk.Button(marco_botones, text="Registrar Gasto", bg="#2e7d32", fg="white", width=16, command=self.registrar_gasto).pack(side="left", padx=5)
-        tk.Button(marco_botones, text="Actualizar Seleccionado", bg="#1565c0", fg="white", width=20, command=self.actualizar_gasto).pack(side="left", padx=5)
-        tk.Button(marco_botones, text="Eliminar Seleccionado", bg="#c62828", fg="white", width=20, command=self.eliminar_gasto).pack(side="left", padx=5)
-        tk.Button(marco_botones, text="Limpiar / Deseleccionar", width=20, command=self.limpiar_formulario_gasto).pack(side="left", padx=5)
+        tk.Button(marco_botones, text="Registrar Gasto", bg="#2e7d32", fg="white", width=15, command=self.registrar_gasto).pack(side="left", padx=4)
+        tk.Button(marco_botones, text="Actualizar Seleccionado", bg="#1565c0", fg="white", width=18, command=self.actualizar_gasto).pack(side="left", padx=4)
+        tk.Button(marco_botones, text="Eliminar Seleccionado", bg="#c62828", fg="white", width=18, command=self.eliminar_gasto).pack(side="left", padx=4)
+        tk.Button(marco_botones, text="Limpiar / Deseleccionar", width=18, command=self.limpiar_formulario_gasto).pack(side="left", padx=4)
+        tk.Button(marco_botones, text="Ver Balance (Wokwi)", bg="#ef6c00", fg="white", width=18, command=self.abrir_ventana_reportes).pack(side="left", padx=4)
 
         columnas_gastos = ("fecha", "descripcion", "cantidad", "unidad", "valor", "categoria", "total")
         self.tabla_gastos = ttk.Treeview(self.pestana_gastos, columns=columnas_gastos, show="headings", height=8)
@@ -323,6 +355,9 @@ class InterfazPrincipal:
             self.gestor_excel.guardar_fila("Gastos", fila_excel)
             self.tabla_gastos.insert("", "end", values=fila_excel)
 
+            # Enviar notificación de gasto registrado a Wokwi por MQTT
+            self.mqtt.enviar_orden("GASTO")
+
             messagebox.showinfo("Éxito", "Gasto registrado correctamente.")
             self.limpiar_formulario_gasto()
 
@@ -406,6 +441,7 @@ class InterfazPrincipal:
                 self.limpiar_formulario_gasto()
             except Exception as error:
                 messagebox.showerror("Error al eliminar", str(error))
+
     def limpiar_formulario_gasto(self):
         self.fila_gasto_seleccionada = None
         for item in self.tabla_gastos.selection():
