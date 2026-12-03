@@ -96,4 +96,4 @@ class VentanaLogin:
             )
         else:
             messagebox.showerror("Acceso denegado", "Usuario o contraseña incorrectos. Marca 'Mostrar contraseña' para verificar.")
-            self.caja_clave.delete(0, tk.END)
+           # self.caja_clave.delete(0, tk.END)
